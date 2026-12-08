@@ -1,4 +1,4 @@
-# battery-glow
+# LowGlow
 
 A dark-red pulsing outline around every screen when your battery is low.
 No daemon: a tiny check runs periodically and the overlay only exists while the battery is low and discharging.
@@ -21,4 +21,4 @@ python3 ~/.local/share/battery-glow/battery-glow-overlay 100
 ```
 ./uninstall.sh
 ```
-# LowGlow
+

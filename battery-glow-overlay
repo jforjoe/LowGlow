@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Click-through pulsing red screen-edge glow. Exits when battery recovers."""
+import sys, math, time, glob
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib
+import cairo
+
+THRESHOLD = int(sys.argv[1]) if len(sys.argv) > 1 else 15
+WIDTH = 28  # glow thickness in px
+
+LAYER = None
+try:
+    gi.require_version("GtkLayerShell", "0.1")
+    from gi.repository import GtkLayerShell as LAYER
+except Exception:
+    pass
+
+def battery_low():
+    for b in glob.glob("/sys/class/power_supply/BAT*"):
+        try:
+            cap = int(open(b + "/capacity").read())
+            st = open(b + "/status").read().strip()
+            return cap <= THRESHOLD and st == "Discharging"
+        except OSError:
+            continue
+    return False
+
+windows = {}   # Gdk.Monitor -> Gtk.Window
+
+def make_window(mon):
+    win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL if (LAYER and LAYER.is_supported()) else Gtk.WindowType.POPUP)
+    win.set_app_paintable(True)
+    win.set_decorated(False)
+    win.set_skip_taskbar_hint(True)
+    win.set_skip_pager_hint(True)
+    win.set_keep_above(True)
+    win.set_accept_focus(False)
+    win.set_visual(win.get_screen().get_rgba_visual())
+    geo = mon.get_geometry()
+    if LAYER and LAYER.is_supported():
+        LAYER.init_for_window(win)
+        LAYER.set_monitor(win, mon)
+        LAYER.set_layer(win, LAYER.Layer.OVERLAY)
+        for edge in (LAYER.Edge.TOP, LAYER.Edge.BOTTOM, LAYER.Edge.LEFT, LAYER.Edge.RIGHT):
+            LAYER.set_anchor(win, edge, True)
+        LAYER.set_exclusive_zone(win, -1)
+    else:
+        # X11: unmanaged (override-redirect) window over this monitor.
+        # Not fullscreen, so the top bar / dock stay visible.
+        win.set_default_size(geo.width, geo.height)
+        win.move(geo.x, geo.y)
+    win.mon = mon
+    win.connect("draw", draw)
+    win.connect("realize", lambda w: w.input_shape_combine_region(cairo.Region()))
+    win.show_all()
+    win.input_shape_combine_region(cairo.Region())
+    return win
+
+display = Gdk.Display.get_default()
+
+def sync_monitors(*_):
+    current = [display.get_monitor(i) for i in range(display.get_n_monitors())]
+    for m in list(windows):
+        if m not in current:
+            windows.pop(m).destroy()
+    for m in current:
+        if m not in windows:
+            windows[m] = make_window(m)
+
+T0 = time.monotonic()
+RED = (0.45, 0.0, 0.03)   # dark crimson
+
+def heartbeat(t):
+    """Two soft beats, then a rest. Returns 0..1."""
+    p = (t % 1.8) / 1.8
+    def bump(c, w):
+        d = (p - c) / w
+        return math.exp(-d * d)
+    return min(1.0, 0.18 + 0.82 * max(bump(0.10, 0.06), 0.7 * bump(0.28, 0.07)))
+
+def draw(w, cr):
+    # Draw only inside the work area (screen minus top bar / dock), so the
+    # glow hugs the visible desktop instead of hiding under the panel.
+    geo, wa = w.mon.get_geometry(), w.mon.get_workarea()
+    X, Y = wa.x - geo.x, wa.y - geo.y
+    W, H = wa.width, wa.height
+    cr.set_operator(cairo.OPERATOR_SOURCE)
+    cr.set_source_rgba(0, 0, 0, 0); cr.paint()
+    cr.translate(X, Y)
+    cr.set_operator(cairo.OPERATOR_OVER)
+    k = heartbeat(time.monotonic() - T0)
+    r, g_, b_ = RED
+    def edge(x0, y0, x1, y1, rect):
+        g = cairo.LinearGradient(x0, y0, x1, y1)
+        # smooth non-linear falloff: bright hairline edge fading to nothing
+        g.add_color_stop_rgba(0.00, r, g_, b_, 0.95 * k)
+        g.add_color_stop_rgba(0.12, r, g_, b_, 0.60 * k)
+        g.add_color_stop_rgba(0.40, r, g_, b_, 0.18 * k)
+        g.add_color_stop_rgba(1.00, r, g_, b_, 0.0)
+        cr.set_source(g); cr.rectangle(*rect); cr.fill()
+    edge(0, 0, 0, WIDTH, (0, 0, W, WIDTH))
+    edge(0, H, 0, H - WIDTH, (0, H - WIDTH, W, WIDTH))
+    edge(0, 0, WIDTH, 0, (0, 0, WIDTH, H))
+    edge(W, 0, W - WIDTH, 0, (W - WIDTH, 0, WIDTH, H))
+    return False
+
+def tick():
+    for w in windows.values():
+        w.queue_draw()
+    return True
+
+def check():
+    if not battery_low():
+        Gtk.main_quit(); return False
+    return True
+
+
+display.connect("monitor-added", sync_monitors)
+display.connect("monitor-removed", sync_monitors)
+sync_monitors()
+GLib.timeout_add(40, tick)
+GLib.timeout_add_seconds(10, check)
+Gtk.main()

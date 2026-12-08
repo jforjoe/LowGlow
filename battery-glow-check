@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs briefly every minute. Launches the red glow only if battery is low and discharging.
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/battery-glow.conf"
+THRESHOLD=15
+[ -f "$CONF" ] && . "$CONF"
+DIR="$(dirname "$(readlink -f "$0")")"
+
+for b in /sys/class/power_supply/BAT*; do
+  [ -r "$b/capacity" ] || continue
+  cap=$(cat "$b/capacity"); st=$(cat "$b/status")
+  if [ "$cap" -le "$THRESHOLD" ] && [ "$st" = "Discharging" ]; then
+    pgrep -f battery-glow-overlay >/dev/null || \
+      nohup python3 "$DIR/battery-glow-overlay" "$THRESHOLD" >/dev/null 2>&1 &
+  fi
+  exit 0
+done
