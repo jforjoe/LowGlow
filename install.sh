@@ -42,6 +42,7 @@ if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/nu
 Description=Battery low glow check
 [Service]
 Type=oneshot
+KillMode=process
 ExecStart=$BIN/battery-glow-check
 S
   cat > "$U/battery-glow.timer" <<S
